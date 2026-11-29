@@ -138,13 +138,20 @@ pub fn validate_seed_content(
     // lines in a seed that embeds prose, personas or JSON) become blanks. The
     // statement-balance check keeps the raw content because it tracks its own
     // literal state.
-    let executable = mask_literal_bodies(content);
-
-    // Check 1: Dangerous keywords
-    check_dangerous_keywords(&executable, &mut report);
-
-    // Check 2: Injection patterns
-    check_injection_patterns(&executable, &mut report);
+    //
+    // The two scans differ on comments. Keyword prose in a comment is not a
+    // statement, so that scan runs with comments blanked; the injection scan
+    // keeps comment text because an inline `--` or `/*` in executable SQL is
+    // exactly what it exists to reject. Both masks only track literal state and
+    // never let a quote inside a comment flip it.
+    check_dangerous_keywords(
+        &mask_literal_bodies(content, CommentMask::Blank),
+        &mut report,
+    );
+    check_injection_patterns(
+        &mask_literal_bodies(content, CommentMask::Keep),
+        &mut report,
+    );
 
     // Check 3: File path validation
     check_file_path(seed_path, &mut report);
@@ -153,6 +160,16 @@ pub fn validate_seed_content(
     check_statement_balance(content, &mut report);
 
     Ok(report)
+}
+
+/// Whether the mask blanks SQL comments or keeps their text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommentMask {
+    /// Keep comment text so the injection scan still sees `--` and `/*` in
+    /// executable SQL.
+    Keep,
+    /// Blank comment text so prose in a comment cannot read as a statement.
+    Blank,
 }
 
 /// Blank every character inside a string literal, keeping newlines so a
@@ -164,15 +181,45 @@ pub fn validate_seed_content(
 /// statements. This mask handles single and double quotes with doubled-quote
 /// escapes, and PostgreSQL dollar-quoted strings (`$tag$ … $tag$`), which the
 /// generated seeds use for JSON payloads.
-fn mask_literal_bodies(content: &str) -> String {
+///
+/// Comments are tracked for the same reason. Catalog seeds open with a header
+/// block of prose that carries apostrophes (`each operating system's …`), and a
+/// comment is not SQL: reading its quotes as SQL opens a phantom literal that
+/// runs to the next quote many lines later — unmasking real literals after it
+/// (`'grant-%'`) and hiding real statements after it. Tracking comment state
+/// keeps the literal state aligned with what PostgreSQL actually executes.
+fn mask_literal_bodies(content: &str, comments: CommentMask) -> String {
     let chars: Vec<char> = content.chars().collect();
     let mut output = String::with_capacity(content.len());
     let mut index = 0;
     let mut quote: Option<char> = None;
     let mut dollar_tag: Option<String> = None;
+    let mut in_line_comment = false;
+    let mut in_block_comment = false;
 
     while index < chars.len() {
         let ch = chars[index];
+
+        if in_line_comment {
+            push_comment_char(&mut output, ch, comments);
+            if ch == '\n' {
+                in_line_comment = false;
+            }
+            index += 1;
+            continue;
+        }
+
+        if in_block_comment {
+            if ch == '*' && matches!(chars.get(index + 1), Some(next) if *next == '/') {
+                push_comment_text(&mut output, "*/", comments);
+                index += 2;
+                in_block_comment = false;
+                continue;
+            }
+            push_comment_char(&mut output, ch, comments);
+            index += 1;
+            continue;
+        }
 
         if let Some(tag) = dollar_tag.clone() {
             if ch == '$' && starts_with_chars(&chars, index, &tag) {
@@ -220,11 +267,42 @@ fn mask_literal_bodies(content: &str) -> String {
             }
         }
 
+        if ch == '-' && matches!(chars.get(index + 1), Some(next) if *next == '-') {
+            push_comment_text(&mut output, "--", comments);
+            index += 2;
+            in_line_comment = true;
+            continue;
+        }
+
+        if ch == '/' && matches!(chars.get(index + 1), Some(next) if *next == '*') {
+            push_comment_text(&mut output, "/*", comments);
+            index += 2;
+            in_block_comment = true;
+            continue;
+        }
+
         output.push(ch);
         index += 1;
     }
 
     output
+}
+
+/// Append one character of comment text according to the mask.
+fn push_comment_char(output: &mut String, ch: char, comments: CommentMask) {
+    match comments {
+        CommentMask::Keep => output.push(ch),
+        CommentMask::Blank => output.push(if ch == '\n' { '\n' } else { ' ' }),
+    }
+}
+
+/// Append a comment delimiter according to the mask, keeping the width so a
+/// column offset stays comparable.
+fn push_comment_text(output: &mut String, text: &str, comments: CommentMask) {
+    match comments {
+        CommentMask::Keep => output.push_str(text),
+        CommentMask::Blank => output.push_str(&" ".repeat(text.chars().count())),
+    }
 }
 
 /// Whether `needle` appears at `start` in `chars`.
@@ -611,6 +689,28 @@ INSERT INTO users (id, name) VALUES (1, 'Alice');
 "#;
         let report = validate_seed_content(content, &PathBuf::from("seeds/test.sql")).unwrap();
         assert!(report.is_safe, "{:?}", report.errors);
+    }
+
+    #[test]
+    fn test_prose_apostrophe_in_comment_does_not_expose_literal_keywords() {
+        // A comment is prose, not SQL: the apostrophe in `system's` must not open
+        // a phantom literal that unmasks the following seed line.
+        let content = concat!(
+            "-- The matrix follows each operating system's distribution convention.\n",
+            "DELETE FROM appstore_download_grant WHERE id LIKE 'grant-%';\n",
+        );
+        let report = validate_seed_content(content, &PathBuf::from("seeds/test.sql")).unwrap();
+        assert!(report.is_safe, "errors: {:?}", report.errors);
+    }
+
+    #[test]
+    fn test_dangerous_keyword_after_prose_comment_is_still_detected() {
+        let content = concat!(
+            "-- each operating system's installer forms\n",
+            "GRANT ALL PRIVILEGES ON appstore_application TO seed_user;\n",
+        );
+        let report = validate_seed_content(content, &PathBuf::from("seeds/test.sql")).unwrap();
+        assert!(!report.is_safe, "real GRANT must still be rejected");
     }
 
     #[test]
