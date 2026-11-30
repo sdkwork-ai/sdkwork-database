@@ -876,12 +876,56 @@ fn quote_sqlite_string_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-/// Compute SHA-256 checksum of a file on disk.
+/// Normalize checkout line endings so a checksum describes content, not the
+/// working tree. A Windows checkout (`core.autocrlf`) materializes the same
+/// migration or seed as CRLF, and hashing the raw bytes would then disagree
+/// with the history recorded by an LF build — blocking every upgrade with a
+/// false `checksum_mismatch`.
+fn normalized_line_endings(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if !bytes.contains(&b'\r') {
+        return std::borrow::Cow::Borrowed(bytes);
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+            index += 1;
+            continue;
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// Compute SHA-256 checksum of a file on disk, ignoring checkout line endings.
 pub fn file_checksum(path: &std::path::Path) -> Result<String, HistoryError> {
     let bytes = std::fs::read(path)
         .map_err(|e| HistoryError::State(format!("failed to read {}: {e}", path.display())))?;
-    let digest = Sha256::digest(bytes);
+    let digest = Sha256::digest(normalized_line_endings(&bytes));
     Ok(hex::encode(digest))
+}
+
+/// The canonical checksum and the legacy raw-byte checksum of one file.
+///
+/// History written before checksums normalized line endings stored the raw
+/// byte hash, so a checkout whose line endings differ from the one that applied
+/// the migration or seed must still be recognized as the same content.
+pub fn file_checksums(path: &std::path::Path) -> Result<(String, String), HistoryError> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| HistoryError::State(format!("failed to read {}: {e}", path.display())))?;
+    let canonical = hex::encode(Sha256::digest(normalized_line_endings(&bytes)));
+    let legacy = hex::encode(Sha256::digest(&bytes));
+    Ok((canonical, legacy))
+}
+
+/// Whether a stored checksum describes this file's content.
+///
+/// The legacy raw-byte hash is accepted only for the exact bytes on disk, so a
+/// genuine content change still fails; only a line-ending difference passes.
+pub fn checksum_matches(applied: &str, path: &std::path::Path) -> Result<bool, HistoryError> {
+    let (canonical, legacy) = file_checksums(path)?;
+    Ok(applied == canonical || applied == legacy)
 }
 
 /// List all applied migration version strings for a module/engine.
@@ -1894,6 +1938,29 @@ SELECT 1;
         assert!(stmts[0].starts_with("DO $$"));
         assert!(stmts[0].contains("END $$;"));
         assert_eq!(stmts[1], "SELECT 1;");
+    }
+
+    #[test]
+    fn file_checksum_ignores_checkout_line_endings() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let lf = dir.path().join("lf.sql");
+        let crlf = dir.path().join("crlf.sql");
+        std::fs::write(&lf, b"-- migration\nBEGIN;\nSELECT 1;\nCOMMIT;\n").expect("write lf");
+        std::fs::write(&crlf, b"-- migration\r\nBEGIN;\r\nSELECT 1;\r\nCOMMIT;\r\n").expect("write crlf");
+
+        assert_eq!(
+            file_checksum(&lf).expect("lf checksum"),
+            file_checksum(&crlf).expect("crlf checksum"),
+        );
+    }
+
+    #[test]
+    fn file_checksum_keeps_a_lone_carriage_return() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("cr.sql");
+        std::fs::write(&path, b"SELECT 'a\rb';\n").expect("write");
+        let expected = hex::encode(Sha256::digest(b"SELECT 'a\rb';\n"));
+        assert_eq!(file_checksum(&path).expect("checksum"), expected);
     }
 
     #[cfg(feature = "sqlite")]

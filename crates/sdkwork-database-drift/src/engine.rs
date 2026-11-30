@@ -4,7 +4,7 @@ use sdkwork_database_contract::{
     load_expected_constraints, load_expected_indexes, load_expected_tables,
 };
 use sdkwork_database_history::{
-    file_checksum, list_applied_migration_versions, migration_checksum,
+    checksum_matches, file_checksum, list_applied_migration_versions, migration_checksum,
 };
 use sdkwork_database_spi::types::DriftPolicy;
 use sdkwork_database_sqlx::DatabasePool;
@@ -114,7 +114,7 @@ impl DriftEngine {
             )
             .await?
             {
-                if existing != checksum {
+                if !checksum_matches(&existing, &migration.up_path)? {
                     diffs.push(DriftDiff {
                         code: "checksum_mismatch".to_string(),
                         severity: severity_for("checksum_mismatch", &policy),

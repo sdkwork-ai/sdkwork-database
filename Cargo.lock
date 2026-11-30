@@ -1302,6 +1302,7 @@ dependencies = [
  "clap",
  "sdkwork-database-config",
  "sdkwork-database-drift",
+ "sdkwork-database-history",
  "sdkwork-database-lifecycle",
  "sdkwork-database-spi",
  "sdkwork-database-sqlx",

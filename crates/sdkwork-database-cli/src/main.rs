@@ -55,6 +55,12 @@ enum Commands {
     Drift,
     /// Exit non-zero when error-level drift exists
     DriftCheck,
+    /// Run the SQL scripts under database/verification against the live database
+    Verify {
+        /// Only run scripts whose file name contains this text
+        #[arg(long)]
+        only: Option<String>,
+    },
 }
 
 #[tokio::main]
@@ -161,6 +167,39 @@ async fn main() -> anyhow::Result<()> {
                         std::process::exit(1);
                     }
                     println!("drift check passed");
+                }
+                Commands::Verify { only } => {
+                    let directory = module.module_root().join("verification");
+                    if !directory.is_dir() {
+                        println!("verify passed: no verification scripts");
+                        return Ok(());
+                    }
+                    let mut scripts = std::fs::read_dir(&directory)?
+                        .filter_map(|entry| entry.ok())
+                        .map(|entry| entry.path())
+                        .filter(|path| {
+                            path.extension().and_then(|value| value.to_str()) == Some("sql")
+                                && only.as_deref().is_none_or(|needle| {
+                                    path.file_name()
+                                        .and_then(|value| value.to_str())
+                                        .unwrap_or_default()
+                                        .contains(needle)
+                                })
+                        })
+                        .collect::<Vec<_>>();
+                    scripts.sort();
+                    for script in scripts {
+                        let sql = std::fs::read_to_string(&script)?;
+                        sdkwork_database_history::execute_sql_script(&pool, &sql)
+                            .await
+                            .map_err(|error| {
+                                anyhow::anyhow!(
+                                    "verification failed for {}: {error}",
+                                    script.display()
+                                )
+                            })?;
+                        println!("verify passed: {}", script.display());
+                    }
                 }
                 Commands::Validate => unreachable!(),
             }

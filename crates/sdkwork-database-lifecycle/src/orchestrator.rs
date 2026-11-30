@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use sdkwork_database_history::{
     acquire_migration_lock, ensure_history_tables, execute_sql_script,
-    execute_sql_script_atomically, fetch_installation_state, file_checksum,
+    execute_sql_script_atomically, checksum_matches, fetch_installation_state, file_checksum, file_checksums,
     insert_installation_state_if_absent, is_seed_applied, list_applied_migration_versions,
     migration_checksum, record_migration, record_seed, upsert_installation_state,
 };
@@ -198,7 +198,7 @@ impl LifecycleOrchestrator {
             )
             .await?
             {
-                if existing_checksum != checksum {
+                if !checksum_matches(&existing_checksum, &migration.up_path)? {
                     return Err(LifecycleError::Migration(format!(
                         "checksum_mismatch for migration {}: applied={}, current={}",
                         migration.version, existing_checksum, checksum
@@ -238,7 +238,7 @@ impl LifecycleOrchestrator {
             )
             .await?
             {
-                if existing_checksum != checksum {
+                if !checksum_matches(&existing_checksum, &migration.up_path)? {
                     self.emit_state_change(LifecycleState::Migrating, LifecycleState::Failed)
                         .await?;
                     return Err(LifecycleError::Migration(format!(
@@ -367,17 +367,18 @@ impl LifecycleOrchestrator {
             // Use content hash as seed_id for true idempotency
             // This ensures re-running detects content changes
             let content_checksum = file_checksum(script_path)?;
-            let seed_id = format!(
-                "{}:{}",
-                script_path
-                    .file_name()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or("unknown"),
-                &content_checksum
-            );
+            let (_, legacy_checksum) = file_checksums(script_path)?;
+            let seed_file = script_path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("unknown");
+            let seed_id = format!("{}:{}", seed_file, &content_checksum);
+            let legacy_seed_id = format!("{}:{}", seed_file, &legacy_checksum);
 
-            // Check if seed was already applied (idempotency)
-            if is_seed_applied(
+            // Check if seed was already applied (idempotency). A record written
+            // before checksums normalized line endings carries the legacy hash,
+            // so the applied seed is looked up under both identities.
+            let already_applied = is_seed_applied(
                 &self.pool,
                 &descriptor.module_id,
                 &seed_id,
@@ -385,7 +386,16 @@ impl LifecycleOrchestrator {
                 &profile.0,
             )
             .await?
-            {
+                || (legacy_checksum != content_checksum
+                    && is_seed_applied(
+                        &self.pool,
+                        &descriptor.module_id,
+                        &legacy_seed_id,
+                        &locale.0,
+                        &profile.0,
+                    )
+                    .await?);
+            if already_applied {
                 tracing::debug!(
                     target: "sdkwork.database.seed",
                     seed_file = script_path.display().to_string(),
