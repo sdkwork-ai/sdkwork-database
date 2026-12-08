@@ -1946,7 +1946,8 @@ SELECT 1;
         let lf = dir.path().join("lf.sql");
         let crlf = dir.path().join("crlf.sql");
         std::fs::write(&lf, b"-- migration\nBEGIN;\nSELECT 1;\nCOMMIT;\n").expect("write lf");
-        std::fs::write(&crlf, b"-- migration\r\nBEGIN;\r\nSELECT 1;\r\nCOMMIT;\r\n").expect("write crlf");
+        std::fs::write(&crlf, b"-- migration\r\nBEGIN;\r\nSELECT 1;\r\nCOMMIT;\r\n")
+            .expect("write crlf");
 
         assert_eq!(
             file_checksum(&lf).expect("lf checksum"),

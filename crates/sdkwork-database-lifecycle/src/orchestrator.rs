@@ -1,8 +1,8 @@
 use std::time::Instant;
 
 use sdkwork_database_history::{
-    acquire_migration_lock, ensure_history_tables, execute_sql_script,
-    execute_sql_script_atomically, checksum_matches, fetch_installation_state, file_checksum, file_checksums,
+    acquire_migration_lock, checksum_matches, ensure_history_tables, execute_sql_script,
+    execute_sql_script_atomically, fetch_installation_state, file_checksum, file_checksums,
     insert_installation_state_if_absent, is_seed_applied, list_applied_migration_versions,
     migration_checksum, record_migration, record_seed, upsert_installation_state,
 };
