@@ -264,12 +264,15 @@ impl LifecycleOrchestrator {
             self.module.before_migration(&ctx).await?;
 
             let started = Instant::now();
-            // Migrations execute atomically: scripts without an explicit
-            // transaction boundary are wrapped in BEGIN/COMMIT, so a mid-script
-            // failure can never leave a partially migrated schema, and
-            // `SET LOCAL` timeout guards inside scripts apply inside the
-            // transaction where they are effective.
-            execute_sql_script_atomically(&self.pool, &sql).await?;
+            // Migrations execute atomically unless their declaration explicitly
+            // requires statement-by-statement execution (for example
+            // CREATE INDEX CONCURRENTLY, which PostgreSQL rejects inside a
+            // transaction block).
+            if script_declares_non_transactional(&sql) {
+                execute_sql_script(&self.pool, &sql).await?;
+            } else {
+                execute_sql_script_atomically(&self.pool, &sql).await?;
+            }
             let execution_ms = started.elapsed().as_millis() as i64;
 
             record_migration(
@@ -580,9 +583,41 @@ fn first_registered_table(module_root: &std::path::Path) -> Option<String> {
         .find(|table_name| !table_name.is_empty())
 }
 
+/// Whether the migration header declares that the script must run outside a
+/// transaction block (`-- transactional: false`).
+fn script_declares_non_transactional(sql: &str) -> bool {
+    for line in sql.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(comment) = trimmed.strip_prefix("--") else {
+            break;
+        };
+        let Some((key, value)) = comment.trim().split_once(':') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("transactional") {
+            return value.trim().eq_ignore_ascii_case("false");
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
-    use super::first_registered_table;
+    use super::{first_registered_table, script_declares_non_transactional};
+
+    #[test]
+    fn migration_header_controls_transaction_wrapping() {
+        assert!(script_declares_non_transactional(
+            "-- sdkwork:migration\n-- transactional: false\nCREATE INDEX CONCURRENTLY idx ON t(col);"
+        ));
+        assert!(!script_declares_non_transactional(
+            "-- sdkwork:migration\n-- transactional: true\nBEGIN;\nSELECT 1;\nCOMMIT;"
+        ));
+        assert!(!script_declares_non_transactional("SELECT 1;"));
+    }
 
     #[test]
     fn baseline_anchor_uses_first_structured_table_registry_entry() {
