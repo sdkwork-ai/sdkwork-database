@@ -598,7 +598,10 @@ fn script_declares_non_transactional(sql: &str) -> bool {
             continue;
         };
         if key.trim().eq_ignore_ascii_case("transactional") {
-            return value.trim().eq_ignore_ascii_case("false");
+            return value
+                .split_whitespace()
+                .next()
+                .is_some_and(|token| token.eq_ignore_ascii_case("false"));
         }
     }
     false
@@ -612,6 +615,9 @@ mod tests {
     fn migration_header_controls_transaction_wrapping() {
         assert!(script_declares_non_transactional(
             "-- sdkwork:migration\n-- transactional: false\nCREATE INDEX CONCURRENTLY idx ON t(col);"
+        ));
+        assert!(script_declares_non_transactional(
+            "-- sdkwork:migration\n-- transactional: false (CONCURRENTLY cannot run in a transaction)\nCREATE INDEX CONCURRENTLY idx ON t(col);"
         ));
         assert!(!script_declares_non_transactional(
             "-- sdkwork:migration\n-- transactional: true\nBEGIN;\nSELECT 1;\nCOMMIT;"
