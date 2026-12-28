@@ -1,5 +1,6 @@
 use std::time::Instant;
 
+use sdkwork_database_config::DatabaseEngine;
 use sdkwork_database_history::{
     acquire_migration_lock, checksum_matches, ensure_history_tables, execute_sql_script,
     execute_sql_script_atomically, fetch_installation_state, file_checksum, file_checksums,
@@ -160,10 +161,55 @@ impl LifecycleOrchestrator {
     /// never enter this path — the anchor-table and installation-state guards
     /// above skip the baseline, and their real migration history keeps driving
     /// upgrades.
-    async fn record_baseline_migration_coverage(&self) -> Result<(), LifecycleError> {
+    async fn record_baseline_migration_coverage(&self) -> Result<usize, LifecycleError> {
         let descriptor = self.module.descriptor();
         let engine = self.pool.engine();
+        let baseline_dir = self.module.baseline_dir(engine);
+        let mut baseline_sql = String::new();
+        if baseline_dir.exists() {
+            let mut scripts = Vec::new();
+            for entry in std::fs::read_dir(&baseline_dir).map_err(|error| {
+                LifecycleError::Migration(format!("failed to read baseline dir: {error}"))
+            })? {
+                let entry = entry.map_err(|error| {
+                    LifecycleError::Migration(format!("failed to read baseline entry: {error}"))
+                })?;
+                let path = entry.path();
+                if path.extension().and_then(|value| value.to_str()) == Some("sql") {
+                    scripts.push(path);
+                }
+            }
+            scripts.sort();
+            for script_path in scripts {
+                let sql = std::fs::read_to_string(&script_path).map_err(|error| {
+                    LifecycleError::Migration(format!(
+                        "failed to read baseline {}: {error}",
+                        script_path.display()
+                    ))
+                })?;
+                baseline_sql.push_str(&sql);
+                baseline_sql.push('\n');
+            }
+        }
+
+        let mut recorded = 0;
         for migration in self.module.list_migrations(engine).await? {
+            let file_name = migration
+                .up_path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .ok_or_else(|| {
+                    LifecycleError::Migration(format!(
+                        "migration path has no UTF-8 file name: {}",
+                        migration.up_path.display()
+                    ))
+                })?;
+            // A baseline contains only the migration files named by its own
+            // provenance headers. Incremental migrations added after that
+            // consolidation remain pending on a fresh install.
+            if !baseline_folds_migration(&baseline_sql, migration.engine, file_name) {
+                continue;
+            }
             let checksum = file_checksum(&migration.up_path)?;
             record_migration(
                 &self.pool,
@@ -176,8 +222,29 @@ impl LifecycleOrchestrator {
                 "baseline",
             )
             .await?;
+            recorded += 1;
         }
-        Ok(())
+        Ok(recorded)
+    }
+
+    /// Completes missing consolidated-baseline history after a successful
+    /// bootstrap, without ever marking post-baseline migrations as applied.
+    ///
+    /// The baseline transaction and history bookkeeping use separate database
+    /// calls. If the process stops after installing a baseline but before every
+    /// coverage row is recorded, the next lifecycle pass sees the installed
+    /// anchor and restart-safe bootstrapped state. This convergence step fills
+    /// only the versions explicitly named by baseline provenance headers.
+    pub async fn converge_baseline_migration_coverage(&self) -> Result<usize, LifecycleError> {
+        let module_id = self.module.descriptor().module_id.clone();
+        let _lock = acquire_migration_lock(&self.pool, &module_id).await?;
+        let Some(state) = fetch_installation_state(&self.pool, &module_id).await? else {
+            return Ok(0);
+        };
+        if state.status != LifecycleState::Bootstrapped.status_label() {
+            return Ok(0);
+        }
+        self.record_baseline_migration_coverage().await
     }
 
     pub async fn plan_migrations(
@@ -607,9 +674,23 @@ fn script_declares_non_transactional(sql: &str) -> bool {
     false
 }
 
+fn baseline_folds_migration(script: &str, engine: DatabaseEngine, file_name: &str) -> bool {
+    let engine_dir = match engine {
+        DatabaseEngine::Postgres => "postgres",
+        DatabaseEngine::Sqlite => "sqlite",
+    };
+    let provenance = format!("-- folded migration: migrations/{engine_dir}/{file_name}");
+    script
+        .lines()
+        .any(|line| line.trim() == provenance.as_str())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{first_registered_table, script_declares_non_transactional};
+    use super::{
+        baseline_folds_migration, first_registered_table, script_declares_non_transactional,
+    };
+    use sdkwork_database_config::DatabaseEngine;
 
     #[test]
     fn migration_header_controls_transaction_wrapping() {
@@ -623,6 +704,37 @@ mod tests {
             "-- sdkwork:migration\n-- transactional: true\nBEGIN;\nSELECT 1;\nCOMMIT;"
         ));
         assert!(!script_declares_non_transactional("SELECT 1;"));
+    }
+
+    #[test]
+    fn baseline_coverage_follows_only_folded_migration_provenance() {
+        let baseline = "\
+-- folded migration: migrations/postgres/0012_old.up.sql
+SELECT 1;
+-- folded migration: migrations/postgres/0049_final.up.sql
+SELECT 1;
+";
+
+        assert!(baseline_folds_migration(
+            baseline,
+            DatabaseEngine::Postgres,
+            "0012_old.up.sql",
+        ));
+        assert!(baseline_folds_migration(
+            baseline,
+            DatabaseEngine::Postgres,
+            "0049_final.up.sql",
+        ));
+        assert!(!baseline_folds_migration(
+            baseline,
+            DatabaseEngine::Postgres,
+            "0050_post_baseline.up.sql",
+        ));
+        assert!(!baseline_folds_migration(
+            baseline,
+            DatabaseEngine::Sqlite,
+            "0012_old.up.sql",
+        ));
     }
 
     #[test]
