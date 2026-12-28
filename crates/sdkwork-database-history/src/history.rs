@@ -311,6 +311,43 @@ pub async fn execute_sql_script_atomically(
     execute_transactional_sql_script(pool, &transactional_script).await
 }
 
+/// Execute a consolidated baseline as one database transaction after removing
+/// its per-snapshot transaction boundaries.
+///
+/// Baseline files are concatenations of historical migration blocks, each of
+/// which commonly owns a top-level `BEGIN`/`COMMIT`. Leaving those boundaries
+/// in place can commit an early fragment and leave a fresh install partially
+/// initialized when a later block fails. Dollar-quoted bodies keep their own
+/// `BEGIN` lines; only top-level transaction-control statements are removed.
+pub async fn execute_baseline_sql_script_atomically(
+    pool: &DatabasePool,
+    script: &str,
+) -> Result<(), HistoryError> {
+    let normalized = strip_top_level_transaction_boundaries(script);
+    let transactional_script = format!("BEGIN;\n{normalized}\nCOMMIT;");
+    execute_transactional_sql_script(pool, &transactional_script).await
+}
+
+fn strip_top_level_transaction_boundaries(script: &str) -> String {
+    let mut normalized = String::with_capacity(script.len());
+    let mut dollar_tag: Option<String> = None;
+    for segment in script.split_inclusive('\n') {
+        if dollar_tag.is_none() {
+            let upper = segment.trim().to_ascii_uppercase();
+            if matches!(
+                upper.as_str(),
+                "BEGIN" | "BEGIN;" | "BEGIN IMMEDIATE" | "BEGIN IMMEDIATE;" | "COMMIT" | "COMMIT;"
+            ) {
+                dollar_tag = advance_dollar_quote_state(segment, dollar_tag);
+                continue;
+            }
+        }
+        normalized.push_str(segment);
+        dollar_tag = advance_dollar_quote_state(segment, dollar_tag);
+    }
+    normalized
+}
+
 #[cfg(feature = "sqlite")]
 async fn execute_sqlite_script_atomically(
     pool: &sqlx::SqlitePool,
@@ -1662,6 +1699,29 @@ mod tests {
     fn splits_simple_statements() {
         let stmts = split_sql_statements("SELECT 1; SELECT 2;");
         assert_eq!(stmts, vec!["SELECT 1;", "SELECT 2;"]);
+    }
+
+    #[test]
+    fn strips_only_top_level_transaction_boundaries_from_baseline() {
+        let script = "\
+BEGIN;
+CREATE TABLE first_table (id int);
+COMMIT;
+DO $body$
+BEGIN
+    PERFORM 1;
+END $body$;
+BEGIN IMMEDIATE;
+CREATE TABLE second_table (id int);
+COMMIT;
+";
+        let normalized = strip_top_level_transaction_boundaries(script);
+        assert!(!normalized.contains("\nBEGIN;\n"));
+        assert!(!normalized.contains("\nBEGIN IMMEDIATE;\n"));
+        assert!(!normalized.contains("\nCOMMIT;\n"));
+        assert!(normalized.contains("DO $body$\nBEGIN\n    PERFORM 1;\nEND $body$;"));
+        assert!(normalized.contains("CREATE TABLE first_table"));
+        assert!(normalized.contains("CREATE TABLE second_table"));
     }
 
     #[test]

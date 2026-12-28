@@ -1,10 +1,11 @@
 use std::time::Instant;
 
 use sdkwork_database_history::{
-    acquire_migration_lock, checksum_matches, ensure_history_tables, execute_sql_script,
-    execute_sql_script_atomically, fetch_installation_state, file_checksum, file_checksums,
-    insert_installation_state_if_absent, is_seed_applied, list_applied_migration_versions,
-    migration_checksum, record_migration, record_seed, upsert_installation_state,
+    acquire_migration_lock, checksum_matches, ensure_history_tables,
+    execute_baseline_sql_script_atomically, execute_sql_script, execute_sql_script_atomically,
+    fetch_installation_state, file_checksum, file_checksums, insert_installation_state_if_absent,
+    is_seed_applied, list_applied_migration_versions, migration_checksum, record_migration,
+    record_seed, upsert_installation_state,
 };
 use sdkwork_database_spi::{
     types::{
@@ -91,17 +92,15 @@ impl LifecycleOrchestrator {
 
         let descriptor = self.module.descriptor();
         let engine = self.pool.engine();
-        // Baseline scripts are schema snapshots, not expand-only migrations. If the anchor table
-        // already exists, replaying a folded baseline can fail on older partial framework tables
-        // before migrate/drift checks get a chance to reconcile the module state.
         let anchor_table = self.resolve_anchor_table_name(&manifest);
+        // Baseline scripts are schema snapshots, not expand-only migrations. If
+        // the anchor table already exists, a completed prior baseline owns the
+        // module state.
         if self.baseline_anchor_table_present(&anchor_table).await? {
             return Ok(0);
         }
-
         let applied =
             list_applied_migration_versions(&self.pool, &descriptor.module_id, engine).await?;
-
         if !applied.is_empty() {
             return Ok(0);
         }
@@ -139,7 +138,7 @@ impl LifecycleOrchestrator {
                     script_path.display()
                 ))
             })?;
-            execute_sql_script_atomically(&self.pool, &sql).await?;
+            execute_baseline_sql_script_atomically(&self.pool, &sql).await?;
             applied_count += 1;
         }
         self.record_baseline_migration_coverage().await?;
