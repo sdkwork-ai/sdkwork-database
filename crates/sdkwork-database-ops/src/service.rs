@@ -1,8 +1,10 @@
 use sdkwork_database_drift::{DriftEngine, DriftReport};
 use sdkwork_database_history::{
-    fetch_installation_state, list_applied_migration_versions, list_applied_seeds,
+    fetch_installation_state, file_checksum, file_checksums, list_applied_migration_versions,
+    list_applied_seeds,
 };
-use sdkwork_database_lifecycle::LifecycleOrchestrator;
+use sdkwork_database_lifecycle::oem_binding::resolve_module_oem_seed_scope;
+use sdkwork_database_lifecycle::{LifecycleError, LifecycleOrchestrator};
 use sdkwork_database_spi::{DatabaseModule, LocaleTag, SeedProfile};
 use sdkwork_database_sqlx::DatabasePool;
 
@@ -127,16 +129,35 @@ impl DatabaseOpsService {
     ) -> Result<DatabaseSeedsReport, OpsError> {
         let descriptor = self.module.descriptor();
         let applied_records = list_applied_seeds(&self.pool, &descriptor.module_id).await?;
-        let plan = self.module.resolve_seed_plan(locale, profile).await?;
+        let oem = resolve_module_oem_seed_scope(self.module.module_root())
+            .map_err(LifecycleError::Seed)?;
+        let plan = self
+            .module
+            .resolve_seed_plan_for_oem(locale, profile, oem.as_ref())
+            .await?;
         let mut pending = Vec::new();
-        for script_path in plan.common_scripts.iter().chain(plan.locale_scripts.iter()) {
-            let seed_id = script_path
+        for script_path in plan
+            .common_scripts
+            .iter()
+            .chain(plan.locale_scripts.iter())
+            .chain(plan.oem_scripts.iter())
+        {
+            let content_checksum = file_checksum(script_path)?;
+            let (_, legacy_checksum) = file_checksums(script_path)?;
+            let seed_file = script_path
                 .file_name()
                 .and_then(|value| value.to_str())
-                .unwrap_or("unknown")
-                .to_string();
+                .unwrap_or("unknown");
+            let seed_id = match plan.oem.as_ref() {
+                Some(scope) => format!("oem:{}:{}:{}", scope.key, seed_file, &content_checksum),
+                None => format!("{}:{}", seed_file, &content_checksum),
+            };
+            let legacy_seed_id = match plan.oem.as_ref() {
+                Some(scope) => format!("oem:{}:{}:{}", scope.key, seed_file, &legacy_checksum),
+                None => format!("{}:{}", seed_file, &legacy_checksum),
+            };
             let already_applied = applied_records.iter().any(|record| {
-                record.seed_id == seed_id
+                (record.seed_id == seed_id || record.seed_id == legacy_seed_id)
                     && record.locale == locale.0
                     && record.profile == profile.0
             });

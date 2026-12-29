@@ -111,6 +111,9 @@ CREATE TABLE restart_authority_baseline_replayed (id BIGINT PRIMARY KEY);"#,
   "schemaVersion": 1,
   "kind": "sdkwork.database.seed",
   "defaultLocale": "zh-CN",
+  "fallbackLocale": "zh-CN",
+  "supportedLocales": ["zh-CN"],
+  "activeLocales": ["zh-CN"],
   "profiles": {
     "standard": { "common": [], "locales": { "zh-CN": [] } }
   }

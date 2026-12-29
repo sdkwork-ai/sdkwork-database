@@ -2,6 +2,7 @@
 
 pub mod discovery;
 pub mod error;
+pub mod oem_binding;
 pub mod options;
 pub mod orchestrator;
 pub mod registry_orchestrator;

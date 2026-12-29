@@ -20,13 +20,16 @@ pub use layout::validate_module_layout;
 pub use manifest::DatabaseManifest;
 pub use module::DefaultDatabaseModule;
 pub use registry::{DatabaseModuleRegistry, DatabaseModuleRegistryBuilder};
-pub use seed_manifest::{SeedManifest, SeedProfileDefinition};
+pub use seed_manifest::{
+    SeedManifest, SeedOemSetDefinition, SeedProfileDefinition, SeedProfileOemDefinition,
+    SeedScriptEntry, SeedScriptSpec,
+};
 pub use traits::{
     DatabaseAssetProvider, DatabaseContractProvider, DatabaseLifecycleListener, DatabaseModule,
     DriftPolicyProvider, MigrationProvider, SchemaIntrospector, SeedProvider,
 };
 pub use types::{
     DatabaseModuleDescriptor, DriftPolicy, LifecycleFailureEvent, LifecycleOptions, LifecycleState,
-    LifecycleStateEvent, LocaleTag, MigrationContext, MigrationSpec, SeedContext, SeedPlan,
-    SeedProfile,
+    LifecycleStateEvent, LocaleTag, MigrationContext, MigrationSpec, OemSeedScope, SeedContext,
+    SeedPlan, SeedProfile,
 };

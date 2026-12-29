@@ -3,9 +3,11 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use sdkwork_database_drift::DriftEngine;
+use sdkwork_database_lifecycle::oem_binding::resolve_oem_seed_scope_required;
 use sdkwork_database_lifecycle::LifecycleOrchestrator;
 use sdkwork_database_spi::{
-    traits::SeedProvider, validate_module_layout, DefaultDatabaseModule, LocaleTag, SeedProfile,
+    traits::SeedProvider, validate_module_layout, DefaultDatabaseModule, LocaleTag,
+    OemSeedScope, SeedProfile,
 };
 use sdkwork_database_sqlx::{create_pool_from_env, DatabasePool};
 
@@ -16,6 +18,10 @@ struct Cli {
     app_root: PathBuf,
     #[arg(short, long, env = "SDKWORK_DATABASE_SERVICE_CODE")]
     service: Option<String>,
+    /// OEM registrable domain (`--oem-domain` or `SDKWORK_OEM_DOMAIN`) selecting
+    /// the binding whose OEM seed set and capabilities apply to this database.
+    #[arg(long, global = true, env = "SDKWORK_OEM_DOMAIN")]
+    oem_domain: Option<String>,
     #[command(subcommand)]
     command: Commands,
 }
@@ -67,6 +73,8 @@ enum Commands {
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let module = Arc::new(DefaultDatabaseModule::from_app_root(&cli.app_root)?);
+    let app_root = cli.app_root.clone();
+    let oem_domain = cli.oem_domain.clone();
 
     match cli.command {
         Commands::Validate => {
@@ -99,8 +107,11 @@ async fn main() -> anyhow::Result<()> {
                     let profile = SeedProfile(
                         profile.unwrap_or_else(|| manifest.lifecycle.default_seed_profile.clone()),
                     );
+                    let oem_scope = resolve_cli_oem_scope(&app_root, oem_domain.as_deref())?;
                     let pending = orchestrator.plan_migrations().await?;
-                    let seed_plan = module.resolve_seed_plan(&locale, &profile).await?;
+                    let seed_plan = module
+                        .resolve_seed_plan_for_oem(&locale, &profile, oem_scope.as_ref())
+                        .await?;
                     let drift = DriftEngine::new(pool.clone(), module.clone())
                         .analyze()
                         .await?;
@@ -112,8 +123,10 @@ async fn main() -> anyhow::Result<()> {
                         "seed_plan": {
                             "locale": locale.0,
                             "profile": profile.0,
+                            "oem": oem_scope.as_ref(),
                             "common_scripts": seed_plan.common_scripts,
                             "locale_scripts": seed_plan.locale_scripts,
+                            "oem_scripts": seed_plan.oem_scripts,
                         },
                         "drift_summary": {
                             "status": drift.status,
@@ -129,18 +142,40 @@ async fn main() -> anyhow::Result<()> {
                     println!("applied {} migration(s)", count);
                 }
                 Commands::Seed { locale, profile } => {
+                    let oem_scope = resolve_cli_oem_scope(&app_root, oem_domain.as_deref())?;
                     let count = orchestrator
-                        .seed(&LocaleTag(locale), &SeedProfile(profile))
-                        .await?;
-                    println!("applied {} seed script(s)", count);
-                }
-                Commands::Bootstrap { locale, profile } => {
-                    let (migrations, seeds) = orchestrator
-                        .bootstrap(&LocaleTag(locale), &SeedProfile(profile))
+                        .seed_with_oem(
+                            &LocaleTag(locale),
+                            &SeedProfile(profile),
+                            oem_scope.as_ref(),
+                        )
                         .await?;
                     println!(
-                        "bootstrap complete: {} migration(s), {} seed script(s)",
-                        migrations, seeds
+                        "applied {} seed script(s) (oem={})",
+                        count,
+                        oem_scope
+                            .as_ref()
+                            .map(|scope| scope.key.as_str())
+                            .unwrap_or("-")
+                    );
+                }
+                Commands::Bootstrap { locale, profile } => {
+                    let oem_scope = resolve_cli_oem_scope(&app_root, oem_domain.as_deref())?;
+                    let (migrations, seeds) = orchestrator
+                        .bootstrap_with_oem(
+                            &LocaleTag(locale),
+                            &SeedProfile(profile),
+                            oem_scope.as_ref(),
+                        )
+                        .await?;
+                    println!(
+                        "bootstrap complete: {} migration(s), {} seed script(s) (oem={})",
+                        migrations,
+                        seeds,
+                        oem_scope
+                            .as_ref()
+                            .map(|scope| scope.key.as_str())
+                            .unwrap_or("-")
                     );
                 }
                 Commands::Status => {
@@ -207,6 +242,17 @@ async fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+fn resolve_cli_oem_scope(
+    app_root: &std::path::Path,
+    oem_domain: Option<&str>,
+) -> anyhow::Result<Option<OemSeedScope>> {
+    let require_explicit = std::env::var("SDKWORK_ENVIRONMENT")
+        .map(|value| value.eq_ignore_ascii_case("production"))
+        .unwrap_or(false);
+    resolve_oem_seed_scope_required(app_root, oem_domain, require_explicit)
+        .map_err(anyhow::Error::msg)
 }
 
 async fn resolve_pool(service_code: &str) -> anyhow::Result<DatabasePool> {

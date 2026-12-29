@@ -9,12 +9,14 @@ use sdkwork_database_history::{
 };
 use sdkwork_database_spi::{
     types::{
-        LifecycleState, LifecycleStateEvent, LocaleTag, MigrationContext, SeedContext, SeedProfile,
+        LifecycleState, LifecycleStateEvent, LocaleTag, MigrationContext, OemSeedScope,
+        SeedContext, SeedProfile,
     },
     DatabaseManifest, DatabaseModule,
 };
 
 use crate::error::LifecycleError;
+use crate::oem_binding::resolve_module_oem_seed_scope;
 use crate::seed_security::validate_seed_content;
 
 pub struct LifecycleOrchestrator {
@@ -333,15 +335,29 @@ impl LifecycleOrchestrator {
         locale: &LocaleTag,
         profile: &SeedProfile,
     ) -> Result<usize, LifecycleError> {
+        let oem = resolve_module_oem_seed_scope(self.module.module_root())
+            .map_err(LifecycleError::Seed)?;
+        self.seed_with_oem(locale, profile, oem.as_ref()).await
+    }
+
+    /// Apply the seed plan with an optional domain-selected OEM seed scope
+    /// (DATABASE_FRAMEWORK_SPEC.md section 8.5).
+    pub async fn seed_with_oem(
+        &self,
+        locale: &LocaleTag,
+        profile: &SeedProfile,
+        oem: Option<&OemSeedScope>,
+    ) -> Result<usize, LifecycleError> {
         let module_id = self.module.descriptor().module_id.clone();
         let _lock = acquire_migration_lock(&self.pool, &module_id).await?;
-        self.seed_locked(locale, profile).await
+        self.seed_locked(locale, profile, oem).await
     }
 
     async fn seed_locked(
         &self,
         locale: &LocaleTag,
         profile: &SeedProfile,
+        oem: Option<&OemSeedScope>,
     ) -> Result<usize, LifecycleError> {
         self.emit_state_change(LifecycleState::SchemaCurrent, LifecycleState::Seeding)
             .await?;
@@ -349,7 +365,10 @@ impl LifecycleOrchestrator {
         ensure_history_tables(&self.pool).await?;
         let _descriptor = self.module.descriptor(); // Used for module_id extraction in future ARCH-1 work
         let descriptor = self.module.descriptor();
-        let plan = self.module.resolve_seed_plan(locale, profile).await?;
+        let plan = self
+            .module
+            .resolve_seed_plan_for_oem(locale, profile, oem)
+            .await?;
         let ctx = SeedContext {
             module_id: descriptor.module_id.clone(),
             plan: plan.clone(),
@@ -357,7 +376,12 @@ impl LifecycleOrchestrator {
         self.module.before_seed(&ctx).await?;
 
         let mut applied_count = 0;
-        for script_path in plan.common_scripts.iter().chain(plan.locale_scripts.iter()) {
+        for script_path in plan
+            .common_scripts
+            .iter()
+            .chain(plan.locale_scripts.iter())
+            .chain(plan.oem_scripts.iter())
+        {
             if !script_path.exists() {
                 self.emit_state_change(LifecycleState::Seeding, LifecycleState::Failed)
                     .await?;
@@ -397,8 +421,14 @@ impl LifecycleOrchestrator {
                 .file_name()
                 .and_then(|value| value.to_str())
                 .unwrap_or("unknown");
-            let seed_id = format!("{}:{}", seed_file, &content_checksum);
-            let legacy_seed_id = format!("{}:{}", seed_file, &legacy_checksum);
+            let seed_id = match plan.oem.as_ref() {
+                Some(scope) => format!("oem:{}:{}:{}", scope.key, seed_file, &content_checksum),
+                None => format!("{}:{}", seed_file, &content_checksum),
+            };
+            let legacy_seed_id = match plan.oem.as_ref() {
+                Some(scope) => format!("oem:{}:{}:{}", scope.key, seed_file, &legacy_checksum),
+                None => format!("{}:{}", seed_file, &legacy_checksum),
+            };
 
             // Check if seed was already applied (idempotency). A record written
             // before checksums normalized line endings carries the legacy hash,
@@ -473,11 +503,22 @@ impl LifecycleOrchestrator {
         locale: &LocaleTag,
         profile: &SeedProfile,
     ) -> Result<(usize, usize), LifecycleError> {
+        let oem = resolve_module_oem_seed_scope(self.module.module_root())
+            .map_err(LifecycleError::Seed)?;
+        self.bootstrap_with_oem(locale, profile, oem.as_ref()).await
+    }
+
+    pub async fn bootstrap_with_oem(
+        &self,
+        locale: &LocaleTag,
+        profile: &SeedProfile,
+        oem: Option<&OemSeedScope>,
+    ) -> Result<(usize, usize), LifecycleError> {
         let module_id = self.module.descriptor().module_id.clone();
         let _lock = acquire_migration_lock(&self.pool, &module_id).await?;
         self.init_locked().await?;
         let migrations = self.migrate_locked().await?;
-        let seeds = self.seed_locked(locale, profile).await?;
+        let seeds = self.seed_locked(locale, profile, oem).await?;
         self.emit_state_change(LifecycleState::Seeded, LifecycleState::Operational)
             .await?;
         Ok((migrations, seeds))

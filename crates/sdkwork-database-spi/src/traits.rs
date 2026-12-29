@@ -6,7 +6,7 @@ use sdkwork_database_config::DatabaseEngine;
 use crate::error::SpiError;
 use crate::types::{
     DatabaseModuleDescriptor, DriftPolicy, LifecycleFailureEvent, LifecycleStateEvent, LocaleTag,
-    MigrationContext, MigrationSpec, SeedContext, SeedPlan, SeedProfile,
+    MigrationContext, MigrationSpec, OemSeedScope, SeedContext, SeedPlan, SeedProfile,
 };
 
 #[async_trait]
@@ -53,6 +53,24 @@ pub trait SeedProvider: Send + Sync {
         locale: &LocaleTag,
         profile: &SeedProfile,
     ) -> Result<SeedPlan, SpiError>;
+
+    /// Resolve the seed plan for an optional OEM seed scope.
+    ///
+    /// Providers that implement OEM seed sets override this method. The default
+    /// rejects an OEM scope instead of silently dropping OEM-specific data.
+    async fn resolve_seed_plan_for_oem(
+        &self,
+        locale: &LocaleTag,
+        profile: &SeedProfile,
+        oem: Option<&OemSeedScope>,
+    ) -> Result<SeedPlan, SpiError> {
+        if oem.is_some() {
+            return Err(SpiError::Seed(
+                "seed provider does not support OEM seed scope selection".to_string(),
+            ));
+        }
+        self.resolve_seed_plan(locale, profile).await
+    }
 
     async fn before_seed(&self, _ctx: &SeedContext) -> Result<(), SpiError> {
         Ok(())

@@ -78,12 +78,57 @@ pub struct MigrationContext {
     pub migration: MigrationSpec,
 }
 
+/// Selected OEM binding scope used to resolve OEM-specific seed scripts.
+///
+/// The scope is provenance from the domain-selected OEM binding: `key` selects
+/// the `seeds/oems/<key>/` set, `domain` is the normalized selected domain, and
+/// the capability lists satisfy `requires` gates on OEM seed entries.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OemSeedScope {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default)]
+    pub tenant_id: String,
+    #[serde(default)]
+    pub organization_id: String,
+    #[serde(default)]
+    pub modules: Vec<String>,
+    #[serde(default)]
+    pub features: Vec<String>,
+}
+
+impl OemSeedScope {
+    /// Returns whether the OEM binding declares the required capability.
+    ///
+    /// `module:<id>` is satisfied when `modules` lists the id, or when the
+    /// binding declares no module restriction (repository default applies).
+    /// `feature:<id>` requires an explicit declaration. Unknown prefixes fail
+    /// closed.
+    pub fn supports(&self, requirement: &str) -> bool {
+        let requirement = requirement.trim();
+        if let Some(module_id) = requirement.strip_prefix("module:") {
+            return self.modules.is_empty()
+                || self.modules.iter().any(|module| module == module_id);
+        }
+        if let Some(feature_id) = requirement.strip_prefix("feature:") {
+            return self.features.iter().any(|feature| feature == feature_id);
+        }
+        false
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SeedPlan {
     pub locale: LocaleTag,
     pub profile: SeedProfile,
+    #[serde(default)]
+    pub oem: Option<OemSeedScope>,
     pub common_scripts: Vec<PathBuf>,
     pub locale_scripts: Vec<PathBuf>,
+    #[serde(default)]
+    pub oem_scripts: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

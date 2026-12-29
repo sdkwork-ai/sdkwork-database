@@ -12,7 +12,8 @@ use crate::traits::{
     DatabaseModuleDescriptorProvider, DriftPolicyProvider, MigrationProvider, SeedProvider,
 };
 use crate::types::{
-    DatabaseModuleDescriptor, DriftPolicy, LocaleTag, MigrationSpec, SeedPlan, SeedProfile,
+    DatabaseModuleDescriptor, DriftPolicy, LocaleTag, MigrationSpec, OemSeedScope, SeedPlan,
+    SeedProfile,
 };
 
 #[derive(Debug, Clone)]
@@ -235,6 +236,15 @@ impl SeedProvider for DefaultDatabaseModule {
         locale: &LocaleTag,
         profile: &SeedProfile,
     ) -> Result<SeedPlan, SpiError> {
+        self.resolve_seed_plan_for_oem(locale, profile, None).await
+    }
+
+    async fn resolve_seed_plan_for_oem(
+        &self,
+        locale: &LocaleTag,
+        profile: &SeedProfile,
+        oem: Option<&OemSeedScope>,
+    ) -> Result<SeedPlan, SpiError> {
         if !self
             .manifest
             .lifecycle
@@ -250,7 +260,7 @@ impl SeedProvider for DefaultDatabaseModule {
 
         let seed_manifest = SeedManifest::from_file(self.seeds_dir().join("seed.manifest.json"))?;
         seed_manifest.validate()?;
-        seed_manifest.resolve_plan(&self.seeds_dir(), locale, profile)
+        seed_manifest.resolve_plan_with_oem(&self.seeds_dir(), locale, profile, oem)
     }
 }
 
