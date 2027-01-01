@@ -6,8 +6,8 @@ use sdkwork_database_drift::DriftEngine;
 use sdkwork_database_lifecycle::oem_binding::resolve_oem_seed_scope_required;
 use sdkwork_database_lifecycle::LifecycleOrchestrator;
 use sdkwork_database_spi::{
-    traits::SeedProvider, validate_module_layout, DefaultDatabaseModule, LocaleTag,
-    OemSeedScope, SeedProfile,
+    traits::SeedProvider, validate_module_layout, DefaultDatabaseModule, LocaleTag, OemSeedScope,
+    SeedProfile,
 };
 use sdkwork_database_sqlx::{create_pool_from_env, DatabasePool};
 

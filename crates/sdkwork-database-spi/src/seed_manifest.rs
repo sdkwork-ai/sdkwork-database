@@ -158,22 +158,24 @@ fn is_valid_capability_requirement(requirement: &str) -> bool {
         return false;
     }
     let token = |value: &str| {
-        value
-            .chars()
-            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '.' | '_' | '-'))
+        value.chars().all(|ch| {
+            ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '.' | '_' | '-')
+        })
     };
     match kind {
-        "module" => token(id) && !id.starts_with('.') && !id.starts_with('_') && !id.starts_with('-'),
-        "feature" => token(id) && !id.starts_with('.') && !id.starts_with('_') && !id.starts_with('-'),
+        "module" => {
+            token(id) && !id.starts_with('.') && !id.starts_with('_') && !id.starts_with('-')
+        }
+        "feature" => {
+            token(id) && !id.starts_with('.') && !id.starts_with('_') && !id.starts_with('-')
+        }
         _ => false,
     }
 }
 
 fn is_valid_oem_key(key: &str) -> bool {
     let mut chars = key.chars();
-    chars
-        .next()
-        .is_some_and(|ch| ch.is_ascii_lowercase())
+    chars.next().is_some_and(|ch| ch.is_ascii_lowercase())
         && key.len() <= 64
         && chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
 }
@@ -253,7 +255,10 @@ impl SeedManifest {
                 )));
             }
             for file in &oem_set.files {
-                if file.trim().is_empty() || file.contains("..") || !file.replace('\\', "/").starts_with(&format!("oems/{key}/")) {
+                if file.trim().is_empty()
+                    || file.contains("..")
+                    || !file.replace('\\', "/").starts_with(&format!("oems/{key}/"))
+                {
                     return Err(SpiError::Seed(format!(
                         "seed manifest oems[{key}] file {file} must stay under oems/{key}/"
                     )));
@@ -272,43 +277,48 @@ impl SeedManifest {
                     .iter()
                     .map(|file| file.trim().replace('\\', "/"))
                     .collect();
-                let validate_entry =
-                    |label: &str, entry: &SeedScriptEntry, locale: Option<&str>| -> Result<(), SpiError> {
-                        let file = entry.file().trim();
-                        let normalized = file.replace('\\', "/");
-                        if file.is_empty()
-                            || file.contains("..")
-                            || !normalized.starts_with(&format!("oems/{key}/"))
-                        {
+                let validate_entry = |label: &str,
+                                      entry: &SeedScriptEntry,
+                                      locale: Option<&str>|
+                 -> Result<(), SpiError> {
+                    let file = entry.file().trim();
+                    let normalized = file.replace('\\', "/");
+                    if file.is_empty()
+                        || file.contains("..")
+                        || !normalized.starts_with(&format!("oems/{key}/"))
+                    {
+                        return Err(SpiError::Seed(format!(
+                            "seed manifest {label} file {file} must stay under oems/{key}/"
+                        )));
+                    }
+                    if let Some(locale) = locale {
+                        if !normalized.starts_with(&format!("oems/{key}/locales/{locale}/")) {
                             return Err(SpiError::Seed(format!(
-                                "seed manifest {label} file {file} must stay under oems/{key}/"
-                            )));
-                        }
-                        if let Some(locale) = locale {
-                            if !normalized.starts_with(&format!("oems/{key}/locales/{locale}/")) {
-                                return Err(SpiError::Seed(format!(
                                     "seed manifest {label} file {file} must stay under oems/{key}/locales/{locale}/"
                                 )));
-                            }
-                        } else if normalized.contains("/locales/") {
-                            return Err(SpiError::Seed(format!(
+                        }
+                    } else if normalized.contains("/locales/") {
+                        return Err(SpiError::Seed(format!(
                                 "seed manifest {label} file {file} is locale-specific and belongs in an oems locale list"
                             )));
-                        }
-                        if !declared_files.iter().any(|declared| declared == &normalized) {
-                            return Err(SpiError::Seed(format!(
+                    }
+                    if !declared_files
+                        .iter()
+                        .any(|declared| declared == &normalized)
+                    {
+                        return Err(SpiError::Seed(format!(
                                 "seed manifest {label} file {file} is not declared in oems[{key}].files"
                             )));
-                        }
-                        for requirement in entry.requires() {
-                            if !is_valid_capability_requirement(requirement) {
-                                return Err(SpiError::Seed(format!(
+                    }
+                    for requirement in entry.requires() {
+                        if !is_valid_capability_requirement(requirement) {
+                            return Err(SpiError::Seed(format!(
                                     "seed manifest {label} has invalid capability requirement {requirement}"
                                 )));
-                            }
                         }
-                        Ok(())
-                    };
+                    }
+                    Ok(())
+                };
                 for entry in &oem_profile.common {
                     validate_entry(
                         &format!("profiles[{profile_name}].oems[{key}].common"),
@@ -587,9 +597,14 @@ mod resolve_seed_path_tests {
         );
         assert_eq!(
             plan.locale_scripts,
-            vec![PathBuf::from("/app/database/seeds/locales/zh-CN/001_copy.sql")]
+            vec![PathBuf::from(
+                "/app/database/seeds/locales/zh-CN/001_copy.sql"
+            )]
         );
-        assert_eq!(plan.oem.map(|selected| selected.key), Some("acme".to_string()));
+        assert_eq!(
+            plan.oem.map(|selected| selected.key),
+            Some("acme".to_string())
+        );
     }
 
     #[test]
@@ -611,15 +626,14 @@ mod resolve_seed_path_tests {
     #[test]
     fn oem_manifest_rejects_unknown_capability_requirement() {
         let mut manifest = oem_manifest();
-        let profile = manifest
-            .profiles
-            .get_mut("operational")
-            .expect("profile");
+        let profile = manifest.profiles.get_mut("operational").expect("profile");
         let oem_profile = profile.oems.get_mut("acme").expect("oem profile");
-        oem_profile.common.push(SeedScriptEntry::Gated(SeedScriptSpec {
-            file: "oems/acme/010_feature.sql".to_string(),
-            requires: vec!["capability:bad".to_string()],
-        }));
+        oem_profile
+            .common
+            .push(SeedScriptEntry::Gated(SeedScriptSpec {
+                file: "oems/acme/010_feature.sql".to_string(),
+                requires: vec!["capability:bad".to_string()],
+            }));
         let error = manifest.validate().expect_err("invalid requirement");
         assert!(error.to_string().contains("invalid capability requirement"));
     }
@@ -627,14 +641,11 @@ mod resolve_seed_path_tests {
     #[test]
     fn oem_manifest_rejects_profile_script_missing_from_declared_files() {
         let mut manifest = oem_manifest();
-        let profile = manifest
-            .profiles
-            .get_mut("operational")
-            .expect("profile");
+        let profile = manifest.profiles.get_mut("operational").expect("profile");
         let oem_profile = profile.oems.get_mut("acme").expect("oem profile");
-        oem_profile
-            .common
-            .push(SeedScriptEntry::File("oems/acme/002_undeclared.sql".to_string()));
+        oem_profile.common.push(SeedScriptEntry::File(
+            "oems/acme/002_undeclared.sql".to_string(),
+        ));
         let error = manifest.validate().expect_err("undeclared script");
         assert!(error.to_string().contains("is not declared in oems"));
     }
@@ -642,17 +653,18 @@ mod resolve_seed_path_tests {
     #[test]
     fn oem_manifest_rejects_locale_script_outside_locale_directory() {
         let mut manifest = oem_manifest();
-        let profile = manifest
-            .profiles
-            .get_mut("operational")
-            .expect("profile");
+        let profile = manifest.profiles.get_mut("operational").expect("profile");
         let oem_profile = profile.oems.get_mut("acme").expect("oem profile");
         oem_profile
             .locales
             .get_mut("zh-CN")
             .expect("locale entries")
-            .push(SeedScriptEntry::File("oems/acme/001_bootstrap.sql".to_string()));
+            .push(SeedScriptEntry::File(
+                "oems/acme/001_bootstrap.sql".to_string(),
+            ));
         let error = manifest.validate().expect_err("misplaced locale script");
-        assert!(error.to_string().contains("must stay under oems/acme/locales/zh-CN/"));
+        assert!(error
+            .to_string()
+            .contains("must stay under oems/acme/locales/zh-CN/"));
     }
 }

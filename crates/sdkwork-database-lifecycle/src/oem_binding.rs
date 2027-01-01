@@ -9,18 +9,12 @@
 use std::collections::HashSet;
 use std::path::{Component, Path};
 
-use serde_json::Value;
 use sdkwork_database_spi::OemSeedScope;
+use serde_json::Value;
 
 pub const OEM_CATALOG_RELATIVE_PATH: &str = "etc/oem/oem.catalog.json";
 pub const OEM_DOMAIN_ENV: &str = "SDKWORK_OEM_DOMAIN";
-const OEM_ENVIRONMENTS: [&str; 5] = [
-    "development",
-    "test",
-    "staging",
-    "demo",
-    "production",
-];
+const OEM_ENVIRONMENTS: [&str; 5] = ["development", "test", "staging", "demo", "production"];
 
 fn is_valid_identity_token(token: &str, allow_dots: bool) -> bool {
     let mut chars = token.chars();
@@ -56,7 +50,9 @@ fn normalize_domain(raw: &str) -> Result<String, String> {
         ));
     }
     if trimmed.starts_with('.') || trimmed.ends_with('.') {
-        return Err(format!("OEM domain {trimmed:?} must not start or end with a dot"));
+        return Err(format!(
+            "OEM domain {trimmed:?} must not start or end with a dot"
+        ));
     }
     let normalized = trimmed.to_ascii_lowercase();
     if normalized.len() > 253
@@ -116,8 +112,12 @@ fn load_binding(root: &Path, key: &str, entry: &Value) -> Result<(Value, String)
             path.display()
         ));
     }
-    let kind = binding.get("kind").and_then(Value::as_str).unwrap_or_default();
-    if kind != "sdkwork.oem.binding" || binding.get("schemaVersion").and_then(Value::as_u64) != Some(1)
+    let kind = binding
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if kind != "sdkwork.oem.binding"
+        || binding.get("schemaVersion").and_then(Value::as_u64) != Some(1)
     {
         return Err(format!(
             "{} must declare schemaVersion=1 and kind=sdkwork.oem.binding",
@@ -181,9 +181,9 @@ fn parse_capabilities(binding: &Value, key: &str) -> Result<(Vec<String>, Vec<St
     if capabilities.is_null() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let object = capabilities.as_object().ok_or_else(|| {
-        format!("OEM binding {key} capabilities must be an object when declared")
-    })?;
+    let object = capabilities
+        .as_object()
+        .ok_or_else(|| format!("OEM binding {key} capabilities must be an object when declared"))?;
     for field in object.keys() {
         if field != "modules" && field != "features" {
             return Err(format!(
@@ -201,8 +201,15 @@ fn parse_capabilities(binding: &Value, key: &str) -> Result<(Vec<String>, Vec<St
     Ok((modules, features))
 }
 
-fn select_environment<'a>(binding: &'a Value, key: &str, environment: Option<&str>) -> Result<&'a Value, String> {
-    let selected = environment.map(str::trim).filter(|value| !value.is_empty()).unwrap_or("production");
+fn select_environment<'a>(
+    binding: &'a Value,
+    key: &str,
+    environment: Option<&str>,
+) -> Result<&'a Value, String> {
+    let selected = environment
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("production");
     if !OEM_ENVIRONMENTS.contains(&selected) {
         return Err(format!(
             "unsupported lifecycle environment {selected:?} for OEM binding {key}"
@@ -227,9 +234,7 @@ fn build_seed_scope(
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or_default();
-    if tenant_id.is_empty()
-        || tenant_id == "0"
-        || !tenant_id.chars().all(|ch| ch.is_ascii_digit())
+    if tenant_id.is_empty() || tenant_id == "0" || !tenant_id.chars().all(|ch| ch.is_ascii_digit())
     {
         return Err(format!(
             "OEM binding {key} selected environment must declare a positive decimal tenantId"
@@ -240,9 +245,7 @@ fn build_seed_scope(
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or_default();
-    if organization_id.is_empty()
-        || !organization_id.chars().all(|ch| ch.is_ascii_digit())
-    {
+    if organization_id.is_empty() || !organization_id.chars().all(|ch| ch.is_ascii_digit()) {
         return Err(format!(
             "OEM binding {key} selected environment must declare a decimal organizationId"
         ));
@@ -295,7 +298,9 @@ fn resolve_oem_seed_scope_inner(
         .get("oems")
         .and_then(Value::as_object)
         .filter(|oems| !oems.is_empty())
-        .ok_or_else(|| format!("{OEM_CATALOG_RELATIVE_PATH} must declare a non-empty oems object"))?;
+        .ok_or_else(|| {
+            format!("{OEM_CATALOG_RELATIVE_PATH} must declare a non-empty oems object")
+        })?;
 
     let (selected_key, selected_binding) = if let Some(domain) = requested_domain {
         let normalized = normalize_domain(domain)?;
@@ -335,9 +340,7 @@ fn resolve_oem_seed_scope_inner(
             .filter(|value| !value.is_empty())
             .ok_or_else(|| format!("{OEM_CATALOG_RELATIVE_PATH} must declare a default OEM key"))?;
         let entry = oems.get(default_key).ok_or_else(|| {
-            format!(
-                "{OEM_CATALOG_RELATIVE_PATH} default {default_key} is not declared in oems"
-            )
+            format!("{OEM_CATALOG_RELATIVE_PATH} default {default_key} is not declared in oems")
         })?;
         let (binding, _) = load_binding(root, default_key, entry)?;
         (default_key.to_string(), binding)
@@ -355,7 +358,10 @@ fn resolve_oem_seed_scope_inner(
 /// them must fail closed when an OEM catalog is present and no explicit OEM
 /// domain was supplied.
 pub fn is_production_environment_value(value: &str) -> bool {
-    matches!(value.trim().to_ascii_lowercase().as_str(), "production" | "prod")
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "production" | "prod"
+    )
 }
 
 /// True when any SDKWork lifecycle environment variable selects production.
@@ -426,9 +432,7 @@ pub fn find_oem_catalog_root(module_root: &Path) -> Option<std::path::PathBuf> {
 /// root under `database/modules/`. Selection uses `SDKWORK_OEM_DOMAIN` and
 /// falls back to the catalog default outside production. Production seeding
 /// requires an explicit OEM domain.
-pub fn resolve_module_oem_seed_scope(
-    module_root: &Path,
-) -> Result<Option<OemSeedScope>, String> {
+pub fn resolve_module_oem_seed_scope(module_root: &Path) -> Result<Option<OemSeedScope>, String> {
     let require_explicit = environment_requires_explicit_oem_domain();
     match find_oem_catalog_root(module_root) {
         Some(repo_root) => resolve_oem_seed_scope_required(&repo_root, None, require_explicit),
